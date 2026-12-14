@@ -368,6 +368,19 @@ being tried and failing. Anything the app genuinely cannot move itself is handed
 to Finder in a single call, so at most one authentication prompt appears where
 there used to be one per file.
 
+**Granting it quits the app once.** When Full Disk Access is switched on, macOS
+quits Mac Manager and reopens it so the access takes effect. That is macOS's
+doing, not a crash.
+
+**The grant survives updates only with a stable signature.** macOS ties a privacy
+grant to the app's code-signing identity. An ad-hoc signature has no identity
+beyond the hash of the binary, so every rebuild looks like a different app and
+the grant silently stops applying. `build.sh` therefore signs with a local
+certificate named `Mac Manager Local` when one is in the keychain; the identity
+is then pinned to the certificate and stays the same across rebuilds. Without the
+certificate the build falls back to ad-hoc signing and access has to be
+re-approved after each build.
+
 - **Administrator password** — only when removing something owned by root. Finder
   asks, once, for the whole batch. The app never runs `sudo`.
 - **Automation (Finder)** — same case, prompted once by macOS.

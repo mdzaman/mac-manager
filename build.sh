@@ -81,10 +81,25 @@ PLIST
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
 # --------------------------------------------------------------- codesign ---
-# An ad-hoc signature keeps the app's identity stable across rebuilds, so the
-# permissions macOS grants it are not re-prompted every time.
-echo "==> Signing (ad-hoc)"
-codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || echo "    (signing skipped)"
+# macOS ties privacy grants such as Full Disk Access to the app's code-signing
+# identity. An ad-hoc signature has no identity beyond the hash of the binary, so
+# every rebuild looks like a different app and the grant stops applying.
+#
+# If a local signing certificate named "Mac Manager Local" is in the keychain it
+# is used instead: the identity is then pinned to the certificate, stays the same
+# across rebuilds, and access is granted once. Without the certificate the build
+# falls back to ad-hoc signing and still works.
+SIGN_IDENTITY="Mac Manager Local"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY\""; then
+  echo "==> Signing with $SIGN_IDENTITY"
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR" 2>/dev/null || {
+    echo "    could not use the certificate, falling back to ad-hoc"
+    codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || echo "    (signing skipped)"
+  }
+else
+  echo "==> Signing (ad-hoc — privacy grants will need re-approving after each build)"
+  codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || echo "    (signing skipped)"
+fi
 
 # ---------------------------------------------------------------- install ---
 # If a copy is installed in /Applications, bring it up to date. Without this the

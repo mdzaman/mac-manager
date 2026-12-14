@@ -34,7 +34,8 @@ struct PermissionsCard: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(p.textPrimary)
 
-                            Text(permissions.explanation)
+                            Text(permissions.explanation
+                                 + (permissions.hasFullDiskAccess ? "" : " macOS will quit and reopen the app when you grant it — that is expected."))
                                 .font(.system(size: 11))
                                 .foregroundColor(p.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -83,9 +84,10 @@ struct PermissionsCard: View {
                             }
                             .padding(.top, 2)
 
-                            Text("macOS may ask you to quit and reopen Mac Manager before the change takes effect.")
-                                .font(.system(size: 10))
-                                .foregroundColor(p.textMuted)
+                            Text("When you switch it on, macOS quits Mac Manager and reopens it so the new access takes effect. That is macOS, not a crash — choose Quit & Reopen when it asks. You only need to do this once: later updates keep the access.")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundColor(p.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
