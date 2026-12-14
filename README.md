@@ -67,6 +67,20 @@ drivers installed, since those are the usual culprits. It also reports thermal
 throttling, processor overload, shutdown stalls, drivers awaiting approval and
 weak Wi-Fi signal.
 
+**Charging** is diagnosed from the battery controller: whether a charger is
+detected, its wattage, and whether the battery is charging, full, or held. A
+charger that is connected while the battery is neither charging nor full gets a
+root cause — a hold around 80% from Optimised Battery Charging or a charge limit,
+an adapter that negotiated 0 W, or one too weak for the load. The app only ever
+reads power state; it has no code that can change charging.
+
+**Every change is recorded.** The Health tab lists everything the app has ever
+changed on the Mac — quarantined files, disabled startup items, processes asked
+to quit, anything moved to the Trash — with the exact items and how to undo each.
+Quarantined startup files have a **Restore** button that puts them back where
+they came from, with the ownership launchd requires, and reloads them. Known
+malware is the one thing it refuses to restore.
+
 Fan speeds, internal temperature sensors and SSD wear counters need root access,
 which the app never takes. For those, the tab explains how to run Apple
 Diagnostics.

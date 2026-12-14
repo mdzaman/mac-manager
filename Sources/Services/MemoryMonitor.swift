@@ -176,11 +176,26 @@ final class MemoryMonitor: ObservableObject {
     /// Asks the processes to quit (SIGTERM). Work in progress gets a chance to
     /// be saved, unlike a force quit.
     static func quit(pids: [Int32]) {
+        record(pids: pids, action: "Asked to quit")
         for pid in pids { kill(pid, SIGTERM) }
     }
 
     /// Last resort — the process dies immediately and loses unsaved work.
     static func forceQuit(pids: [Int32]) {
+        record(pids: pids, action: "Force quit")
         for pid in pids { kill(pid, SIGKILL) }
+    }
+
+    /// Names are looked up before the signal is sent; afterwards the process is gone.
+    private static func record(pids: [Int32], action: String) {
+        let names = pids.map { pid -> String in
+            let path = Shell.run("/bin/ps", ["-p", "\(pid)", "-o", "comm="]).out
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return "PID \(pid) — \(path.isEmpty ? "unknown" : path)"
+        }
+        ActivityLog.shared.record(action: action,
+                                  summary: "\(pids.count) process\(pids.count == 1 ? "" : "es").",
+                                  items: names,
+                                  undo: "Reopen the app. Nothing on disk was changed.")
     }
 }

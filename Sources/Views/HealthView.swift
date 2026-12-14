@@ -35,7 +35,7 @@ struct HealthView: View {
             messageBanner(p: p, health: health)
             filters(p: p, health: health)
             findingList(p: p, health: health)
-            quarantineCard(p: p)
+            ChangesCard(health: health, onChanged: { self.state.runHealthCheck() })
             explainer(p: p)
         }
         .onAppear { if health.lastRun == nil && !health.isRunning { runCheck() } }
@@ -239,40 +239,13 @@ struct HealthView: View {
         }
     }
 
-    // MARK: - Quarantine
-
-    @ViewBuilder
-    private func quarantineCard(p: Palette) -> some View {
-        let runs = ((try? FileManager.default.contentsOfDirectory(atPath: HealthScanner.quarantineRoot)) ?? [])
-            .filter { !$0.hasPrefix(".") }.sorted(by: >)
-        if !runs.isEmpty {
-            Card {
-                HStack {
-                    Text("Quarantine").font(.system(size: 13, weight: .semibold)).foregroundColor(p.textPrimary)
-                    Spacer()
-                    Button("Show in Finder") { Shell.run("/usr/bin/open", [HealthScanner.quarantineRoot]) }
-                }
-                Text("Startup files disabled from here are moved, not deleted. Each keeps its original path in its name, so putting one back means moving it to that path. Delete a folder once you are sure you do not need it.")
-                    .font(.system(size: 11)).foregroundColor(p.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ForEach(runs.prefix(6), id: \.self) { run in
-                    HStack(spacing: 6) {
-                        Image(systemName: "archivebox").font(.system(size: 10)).foregroundColor(p.textMuted)
-                        Text(run).font(.system(size: 11, design: .monospaced)).foregroundColor(p.textPrimary)
-                        Spacer()
-                    }
-                }
-            }
-        }
-    }
-
     private func explainer(p: Palette) -> some View {
         Card {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "wrench.and.screwdriver").font(.system(size: 12)).foregroundColor(p.series1)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("What this cannot see").font(.system(size: 12, weight: .medium)).foregroundColor(p.textPrimary)
-                    Text("Fan speeds, internal temperature sensors and SSD wear counters need root access, which this app never takes. For a complete hardware test use Apple Diagnostics: shut down, hold the power button until the startup options appear, then press Command-D. It tests the logic board, memory, battery and sensors and gives a reference code for any fault.")
+                    Text("Fan speeds, internal temperature sensors and SSD wear counters need root access, which this app never takes, and recent macOS versions no longer report battery temperature to apps at all. For a complete hardware test use Apple Diagnostics: shut down, hold the power button until the startup options appear, then press Command-D. It tests the logic board, memory, battery and sensors and gives a reference code for any fault.")
                         .font(.system(size: 11)).foregroundColor(p.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

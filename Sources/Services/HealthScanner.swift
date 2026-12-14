@@ -415,6 +415,139 @@ final class HealthScanner: ObservableObject {
         return found
     }
 
+    /// What the battery controller reports about the charger.
+    struct ChargingState {
+        var adapterConnected = false
+        var isCharging = false
+        var fullyCharged = false
+        var percent = 0
+        var watts = 0
+        var adapterName = ""
+        var notChargingReason = 0
+        var slowChargingReason = 0
+        var temperatureC = 0.0
+    }
+
+    /// Parses `ioreg -rn AppleSmartBattery`. Kept separate from the command so
+    /// it can be tested against captured output.
+    static func parseCharging(_ text: String) -> ChargingState {
+        var state = ChargingState()
+
+        func flag(_ key: String) -> Bool {
+            return text.range(of: "\"\(key)\" = Yes") != nil
+        }
+        func number(_ pattern: String) -> Int? {
+            guard let range = text.range(of: pattern, options: .regularExpression) else { return nil }
+            let digits = text[range].reversed().prefix { $0.isNumber }.reversed()
+            return Int(String(digits))
+        }
+
+        state.adapterConnected = flag("ExternalConnected")
+        state.isCharging = flag("IsCharging")
+        state.fullyCharged = flag("FullyCharged")
+        state.percent = number("\"CurrentCapacity\" = [0-9]+") ?? 0
+        state.watts = number("\"Watts\"=[0-9]+") ?? 0
+        state.notChargingReason = number("\"NotChargingReason\"=[0-9]+") ?? 0
+        state.slowChargingReason = number("\"SlowChargingReason\"=[0-9]+") ?? 0
+        state.temperatureC = Double(number("\"Temperature\" = [0-9]+") ?? 0) / 100
+
+        if let range = text.range(of: "\"Name\"=\"[^\"]+\"", options: .regularExpression) {
+            state.adapterName = text[range].replacingOccurrences(of: "\"Name\"=", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        }
+        return state
+    }
+
+    static func checkCharging() -> [HealthFinding] {
+        let raw = Shell.run("/usr/sbin/ioreg", ["-rn", "AppleSmartBattery"]).out
+        if raw.isEmpty { return [] }
+        return chargingFindings(parseCharging(raw))
+    }
+
+    /// Kept free of side effects so each case can be exercised directly.
+    static func chargingFindings(_ state: ChargingState) -> [HealthFinding] {
+        let batterySettings = HealthFix(label: "Open Battery settings", icon: "battery.100.bolt", confirmation: nil,
+                                        action: .openURL("x-apple.systempreferences:com.apple.Battery-Settings.extension"))
+        let charger = state.adapterName.isEmpty ? "\(state.watts) W charger" : "\(state.adapterName) (\(state.watts) W)"
+
+        // No charger seen at all. Normal when unplugged; the steps matter when
+        // one IS plugged in and the Mac does not notice.
+        if !state.adapterConnected {
+            return [HealthFinding(
+                id: "charging", category: .hardware,
+                severity: state.percent <= 15 ? .warning : .ok,
+                title: state.percent <= 15 ? "Battery is low and no charger is detected" : "Running on battery — no charger detected",
+                summary: "\(state.percent)% remaining. The Mac does not currently see a power adapter.",
+                why: "If nothing is plugged in, this is simply battery use. If a charger IS plugged in and you see this, the Mac is not detecting it — that is a cable, adapter, port or power-controller problem. Software on the Mac, including this app, cannot switch charging off.",
+                steps: [
+                    "Check the charger is firmly in at both ends and the wall socket works — try another socket.",
+                    "Try a different USB-C port on the Mac, or the MagSafe port if you were using USB-C, and the other way round.",
+                    "Try a different cable. Cables fail far more often than adapters or Macs.",
+                    "Look into the port and the cable end for dust or debris.",
+                    "Shut the Mac down completely, wait 30 seconds, then start it. On Apple silicon this resets the power controller.",
+                    "If it still will not charge, run Apple Diagnostics: shut down, hold the power button until startup options appear, press Command-D.",
+                ],
+                rootCause: ["The battery controller reports no external power connected."],
+                fixes: [batterySettings])]
+        }
+
+        // Connected and either charging or full: healthy.
+        if state.isCharging || state.fullyCharged || state.percent >= 99 {
+            var findings = [HealthFinding(
+                id: "charging", category: .hardware, severity: .ok,
+                title: state.isCharging ? "Charging normally" : "Fully charged on mains power",
+                summary: "\(state.percent)% · \(charger)",
+                why: "The charger is detected and the battery controller reports no problem.",
+                steps: ["Nothing to do."])]
+
+            // 45 W covers a MacBook Air; a Pro under load can outrun it.
+            if state.watts > 0 && state.watts < 45 {
+                findings.append(HealthFinding(
+                    id: "charger-weak", category: .hardware, severity: .info,
+                    title: "This charger supplies only \(state.watts) W",
+                    summary: "Under heavy use the Mac can draw more than that and drain while plugged in.",
+                    why: "A low-wattage charger or a cable that cannot carry full power charges slowly, and may not keep up at all when the Mac is working hard.",
+                    steps: ["Use the charger that came with the Mac, or one rated at least as high.", "Use a cable rated for the charger's wattage — many USB-C cables are limited to 60 W."],
+                    rootCause: ["The adapter negotiated \(state.watts) W."]))
+            }
+            return findings
+        }
+
+        // Connected, not full, not charging: the case worth explaining.
+        var cause = ["A charger is connected: \(charger)."]
+        if state.percent >= 75 {
+            cause.append("The battery is at \(state.percent)%. macOS deliberately pauses charging around 80% when Optimised Battery Charging or a charge limit is on — this is the most common reason and is not a fault.")
+        }
+        if state.temperatureC >= 40 {
+            cause.append(String(format: "The battery is at %.0f°C. macOS pauses charging when the battery is hot.", state.temperatureC))
+        }
+        if state.watts > 0 && state.watts < 30 {
+            cause.append("The adapter supplies only \(state.watts) W, which may be less than the Mac is using.")
+        }
+        if state.watts == 0 {
+            cause.append("The adapter is connected but negotiated 0 W — the cable or adapter is not delivering power.")
+        }
+        if state.notChargingReason != 0 {
+            cause.append("macOS gives not-charging reason code \(state.notChargingReason). Apple does not publish what the codes mean, so it is shown as reported.")
+        }
+
+        return [HealthFinding(
+            id: "charging", category: .hardware,
+            severity: state.percent < 75 ? .warning : .info,
+            title: "Charger connected, but the battery is not charging",
+            summary: "\(state.percent)% and holding on \(charger).",
+            why: "With a charger attached the battery should either be charging or full. When it is neither, macOS is holding it deliberately, or power is not reaching the battery.",
+            steps: [
+                "Press “Open Battery settings”. Check whether a charge limit is set, and whether Optimised Battery Charging is on — either will hold the battery below 100% on purpose.",
+                "If the battery is hot, let the Mac cool and close demanding apps.",
+                "Try a different cable and a different port.",
+                "Shut the Mac down completely, wait 30 seconds, then start it. On Apple silicon this resets the power controller.",
+                "If it stays stuck well below 80% with a known-good charger, run Apple Diagnostics.",
+            ],
+            rootCause: cause,
+            fixes: [batterySettings])]
+    }
+
     static func checkHardware(inputs: HealthInputs) -> [HealthFinding] {
         var findings: [HealthFinding] = []
         let busy = topCPU()
@@ -457,6 +590,9 @@ final class HealthScanner: ObservableObject {
                 fixes: healthy ? [] : [HealthFix(label: "Open Battery settings", icon: "battery.75", confirmation: nil,
                                                 action: .openURL("x-apple.systempreferences:com.apple.Battery-Settings.extension"))]))
         }
+
+        // ---- Charging ---------------------------------------------------------
+        if hasBattery { findings.append(contentsOf: checkCharging()) }
 
         // ---- Battery: drain right now ---------------------------------------
         // "-InternalBattery-0 (id=...)	42%; discharging; 1:24 remaining present: true"
@@ -1037,6 +1173,12 @@ final class HealthScanner: ObservableObject {
             }
 
             let remaining = items.filter { FileManager.default.fileExists(atPath: $0.path) }
+            if remaining.count < items.count {
+                ActivityLog.shared.record(action: "Quarantined",
+                                          summary: "\(items.count - remaining.count) startup file\(items.count - remaining.count == 1 ? "" : "s") moved to quarantine.",
+                                          items: items.map { $0.path },
+                                          undo: "Health tab › Changes › Restore.")
+            }
             DispatchQueue.main.async {
                 let message: String
                 if remaining.isEmpty {
@@ -1046,6 +1188,87 @@ final class HealthScanner: ObservableObject {
                 } else {
                     message = "\(items.count - remaining.count) of \(items.count) moved. \(remaining.count) could not be moved."
                 }
+                self.lastFixMessage = message
+                completion(message)
+            }
+        }
+    }
+
+    struct QuarantinedFile: Identifiable {
+        var id: String { return stored }
+        let stored: String
+        let original: String
+    }
+
+    /// The files in one quarantine run, with the path each came from. The
+    /// original path is carried in the stored filename.
+    static func quarantinedFiles(run: String) -> [QuarantinedFile] {
+        let folder = quarantineRoot + "/" + run
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])
+            .filter { !$0.hasPrefix(".DS_Store") }.sorted()
+        return names.map {
+            QuarantinedFile(stored: folder + "/" + $0,
+                            original: "/" + $0.replacingOccurrences(of: "__", with: "/"))
+        }
+    }
+
+    /// Restoring known malware would reinstall it, so those runs are refused.
+    static func containsKnownThreat(_ files: [QuarantinedFile]) -> Bool {
+        return files.contains { file in
+            knownBadLabels.keys.contains { file.original.contains($0) }
+        }
+    }
+
+    /// Puts each file back where it came from and reloads it. launchd refuses
+    /// system items that are not owned by root, so ownership is put back too.
+    static func restoreScript(files: [QuarantinedFile], uid: uid_t = getuid()) -> String {
+        var lines: [String] = []
+        for file in files {
+            let parent = (file.original as NSString).deletingLastPathComponent
+            lines.append("mkdir -p \(shellQuote(parent))")
+            lines.append("mv -f \(shellQuote(file.stored)) \(shellQuote(file.original))")
+            if file.original.hasPrefix("/Library/Launch") {
+                lines.append("chown root:wheel \(shellQuote(file.original))")
+                lines.append("chmod 644 \(shellQuote(file.original))")
+                let domain = file.original.contains("/LaunchDaemons/") ? "system" : "gui/\(uid)"
+                lines.append("launchctl bootstrap \(domain) \(shellQuote(file.original)) 2>/dev/null || true")
+            } else if file.original.contains("/Library/LaunchAgents/") {
+                lines.append("launchctl bootstrap gui/\(uid) \(shellQuote(file.original)) 2>/dev/null || true")
+            }
+        }
+        return lines.joined(separator: "; ")
+    }
+
+    func restore(run: String, completion: @escaping (String) -> Void) {
+        let files = HealthScanner.quarantinedFiles(run: run)
+        if files.isEmpty { completion("Nothing to restore."); return }
+        if HealthScanner.containsKnownThreat(files) {
+            lastFixMessage = "That folder holds known malware and will not be restored."
+            completion(lastFixMessage ?? "")
+            return
+        }
+
+        let admin = files.contains { !$0.original.hasPrefix(NSHomeDirectory()) }
+        let script = HealthScanner.restoreScript(files: files)
+
+        work.async {
+            let result = HealthScanner.runScript(script, admin: admin,
+                                                 prompt: "Mac Manager needs your password to restore startup items.")
+            let missing = files.filter { !FileManager.default.fileExists(atPath: $0.original) }
+            let cancelled = result.err.contains("User canceled") || result.err.contains("-128")
+
+            if !cancelled && missing.count < files.count {
+                ActivityLog.shared.record(action: "Restored from quarantine",
+                                          summary: "\(files.count - missing.count) file\(files.count - missing.count == 1 ? "" : "s") put back.",
+                                          items: files.map { $0.original },
+                                          undo: "Startup tab › Remove.")
+                try? FileManager.default.removeItem(atPath: HealthScanner.quarantineRoot + "/" + run)
+            }
+
+            DispatchQueue.main.async {
+                let message = cancelled ? "Cancelled — nothing was changed."
+                    : (missing.isEmpty ? "Restored \(files.count) file\(files.count == 1 ? "" : "s") to where they came from."
+                                       : "\(files.count - missing.count) of \(files.count) restored.")
                 self.lastFixMessage = message
                 completion(message)
             }

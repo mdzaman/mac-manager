@@ -372,6 +372,16 @@ final class AppScanner: ObservableObject {
                 }
             }
 
+            let failed = Set(failures.map { $0.0 })
+            let moved = paths.filter { !failed.contains($0) }
+            if !moved.isEmpty {
+                ActivityLog.shared.record(
+                    action: "Moved to Trash",
+                    summary: "\(moved.count) item\(moved.count == 1 ? "" : "s") moved to the Trash.",
+                    items: moved,
+                    undo: "Open the Trash in Finder, select the item and choose Put Back.")
+            }
+
             DispatchQueue.main.async { completion(failures) }
         }
     }

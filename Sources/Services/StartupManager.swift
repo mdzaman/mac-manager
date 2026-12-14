@@ -309,13 +309,16 @@ final class StartupManager: ObservableObject {
     func disable(_ entry: StartupEntry, apps: [InstalledApp]) {
         run(StartupManager.disableScript(entry), admin: entry.needsAdmin,
             prompt: "Mac Manager needs your password to disable a system service.",
-            success: "Disabled \(entry.displayName). It will not start again until you enable it.", apps: apps)
+            success: "Disabled \(entry.displayName). It will not start again until you enable it.", apps: apps,
+            log: ("Disabled startup item", [entry.label + (entry.path.map { "  (" + $0 + ")" } ?? "")],
+                  "Startup tab › Disabled filter › Enable."))
     }
 
     func enable(_ entry: StartupEntry, apps: [InstalledApp]) {
         run(StartupManager.enableScript(entry), admin: entry.needsAdmin,
             prompt: "Mac Manager needs your password to enable a system service.",
-            success: "Enabled \(entry.displayName).", apps: apps)
+            success: "Enabled \(entry.displayName).", apps: apps,
+            log: ("Enabled startup item", [entry.label], "Startup tab › Disable."))
     }
 
     /// Stops the jobs and moves their files to quarantine.
@@ -333,14 +336,19 @@ final class StartupManager: ObservableObject {
             admin: HealthScanner.needsAdministrator(items),
             prompt: "Mac Manager needs your password to remove startup items.",
             success: "Moved \(items.count) startup item\(items.count == 1 ? "" : "s") to quarantine. Nothing was deleted.",
-            apps: apps)
+            apps: apps,
+            log: ("Quarantined", items.map { $0.path }, "Health tab › Changes › Restore."))
     }
 
-    private func run(_ script: String, admin: Bool, prompt: String, success: String, apps: [InstalledApp]) {
+    private func run(_ script: String, admin: Bool, prompt: String, success: String, apps: [InstalledApp],
+                     log: (action: String, items: [String], undo: String)) {
         work.async {
             let result = HealthScanner.runScript(script, admin: admin, prompt: prompt)
+            let cancelled = result.err.contains("User canceled") || result.err.contains("-128")
+            if !cancelled {
+                ActivityLog.shared.record(action: log.action, summary: success, items: log.items, undo: log.undo)
+            }
             DispatchQueue.main.async {
-                let cancelled = result.err.contains("User canceled") || result.err.contains("-128")
                 self.message = cancelled ? "Cancelled — nothing was changed." : success
                 self.refresh(apps: apps)
             }
