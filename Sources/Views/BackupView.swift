@@ -730,13 +730,13 @@ struct BackupView: View {
 
             Divider()
             HStack(spacing: 6) {
-                Image(systemName: BackupService.usingModernRsync ? "hare.fill" : "tortoise.fill")
+                Image(systemName: state.backup.usingModernRsync ? "hare.fill" : "tortoise.fill")
                     .font(.system(size: 11))
-                    .foregroundColor(BackupService.usingModernRsync ? p.good : p.textMuted)
+                    .foregroundColor(state.backup.usingModernRsync ? p.good : p.textMuted)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Copy engine: \(BackupService.rsyncDescription)")
+                    Text("Copy engine: \(state.backup.engineDescription)")
                         .font(.system(size: 10)).foregroundColor(p.textSecondary)
-                    if !BackupService.usingModernRsync {
+                    if !state.backup.usingModernRsync {
                         Text("Installing rsync 3 (brew install rsync) makes copies about 1.5x faster and re-scans about 4x faster. Optional — this works without it.")
                             .font(.system(size: 10)).foregroundColor(p.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

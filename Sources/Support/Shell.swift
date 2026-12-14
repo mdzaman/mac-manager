@@ -11,8 +11,15 @@ enum Shell {
         var ok: Bool { return status == 0 }
     }
 
-    /// Runs an executable and captures its output. Blocking — always call from
-    /// a background queue.
+    /// Runs an executable and captures its output. Blocking — call from a
+    /// background queue.
+    ///
+    /// The wait is a semaphore, deliberately not `Process.waitUntilExit()`.
+    /// `waitUntilExit` runs the calling thread's run loop while it waits; on the
+    /// main thread that lets SwiftUI re-render in the middle of the call, and a
+    /// re-render that reaches the same code re-enters it. That is how a lazily
+    /// initialised value crashed the app with "trying to lock recursively".
+    /// A semaphore blocks without running anything else.
     @discardableResult
     static func run(_ launchPath: String, _ args: [String]) -> Result {
         let process = Process()
@@ -25,17 +32,28 @@ enum Shell {
         process.standardError = errPipe
         process.standardInput = FileHandle.nullDevice
 
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+
         do {
             try process.run()
         } catch {
             return Result(out: "", err: "\(error)", status: -1)
         }
 
-        // Drain before waiting so a large payload can't fill the pipe buffer
-        // and deadlock the child.
+        // stderr is drained on its own queue. Reading the two pipes one after
+        // the other deadlocks when the child fills stderr while this side is
+        // still waiting on stdout.
+        var errData = Data()
+        let errDrained = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errDrained.signal()
+        }
+
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        errDrained.wait()
+        exited.wait()
 
         return Result(out: String(data: outData, encoding: .utf8) ?? "",
                       err: String(data: errData, encoding: .utf8) ?? "",

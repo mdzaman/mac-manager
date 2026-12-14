@@ -79,6 +79,10 @@ final class BackupService: ObservableObject {
     /// Folders macOS would not let rsync read — almost always a Full Disk
     /// Access problem, which otherwise fails silently.
     @Published private(set) var unreadablePaths: [String] = []
+    /// Which copy engine is in use, for display. Stored values, so a view can
+    /// read them while rendering without launching anything.
+    @Published private(set) var engineDescription = "checking…"
+    @Published private(set) var usingModernRsync = false
     /// Throughput measured during the last run, in files per second.
     @Published private(set) var lastKnownRate: Double = 0
 
@@ -130,28 +134,50 @@ final class BackupService: ObservableObject {
 
     private static let candidatePaths = ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync"]
 
-    /// Resolved once — this shells out, and it cannot change while running.
-    static let rsyncPath: String = {
-        for path in candidatePaths where FileManager.default.isExecutableFile(atPath: path) {
-            let version = Shell.run(path, ["--version"]).out
-            // "rsync  version 3.5.1  protocol version 33"
-            if let range = version.range(of: "version ") {
-                let number = version[range.upperBound...].prefix { $0.isNumber }
-                if let major = Int(number), major >= 3 { return path }
-            }
-        }
-        return systemRsync
-    }()
-
-    static var rsyncDescription: String {
-        let version = Shell.run(rsyncPath, ["--version"]).out.nonEmptyLines.first ?? "unknown"
-        let modern = rsyncPath != systemRsync
-        return modern
-            ? "\(version.trimmingCharacters(in: .whitespaces)) — faster for large numbers of files"
-            : "\(version.trimmingCharacters(in: .whitespaces)) — the version macOS ships"
+    struct Engine {
+        let path: String
+        let version: String
+        var isModern: Bool { return path != BackupService.systemRsync }
     }
 
-    static var usingModernRsync: Bool { return rsyncPath != systemRsync }
+    /// Works out which rsync to use. Launches a process, so it must only be
+    /// called from a background queue — never from a view. Views read the
+    /// published `engineDescription` and `usingModernRsync` instead, which are
+    /// plain stored values.
+    static func resolveEngine() -> Engine {
+        func versionLine(_ path: String) -> String {
+            return (Shell.run(path, ["--version"]).out.nonEmptyLines.first ?? "unknown")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        for path in candidatePaths where FileManager.default.isExecutableFile(atPath: path) {
+            let line = versionLine(path)
+            // "rsync  version 3.5.1  protocol version 33"
+            if let range = line.range(of: "version ") {
+                let number = line[range.upperBound...].prefix { $0.isNumber }
+                if let major = Int(number), major >= 3 { return Engine(path: path, version: line) }
+            }
+        }
+        return Engine(path: systemRsync, version: versionLine(systemRsync))
+    }
+
+    /// Guards `cachedEngine`, which is written once from a background queue and
+    /// read from several.
+    private static let engineLock = NSLock()
+    private static var cachedEngine: Engine?
+
+    /// The rsync to run. Safe from any background queue; the first caller pays
+    /// for the lookup and everyone after gets the stored answer.
+    static var rsyncPath: String {
+        engineLock.lock()
+        if let engine = cachedEngine { engineLock.unlock(); return engine.path }
+        engineLock.unlock()
+
+        let resolved = resolveEngine()
+        engineLock.lock()
+        cachedEngine = resolved
+        engineLock.unlock()
+        return resolved.path
+    }
 
     // MARK: - Choosing folders
 
@@ -315,6 +341,19 @@ final class BackupService: ObservableObject {
     /// for the events that can break a backup: the drive going away, and the
     /// machine sleeping.
     func begin() {
+        // Resolved off the main thread, then published.
+        work.async {
+            let engine = BackupService.resolveEngine()
+            BackupService.engineLock.lock()
+            BackupService.cachedEngine = engine
+            BackupService.engineLock.unlock()
+            DispatchQueue.main.async {
+                self.usingModernRsync = engine.isModern
+                self.engineDescription = engine.version
+                    + (engine.isModern ? " — faster for large numbers of files" : " — the version macOS ships")
+            }
+        }
+
         history = StateStore.load(BackupHistory.self, from: BackupService.historyFileName).value
             ?? BackupHistory()
         loadSelection()

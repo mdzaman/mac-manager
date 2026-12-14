@@ -57,6 +57,14 @@ final class AppState: ObservableObject {
     func startIfNeeded() {
         if started { return }
         started = true
+        // `--tab Backup` opens straight to a tab. It exists so every tab can be
+        // launched and checked for crashes without clicking through the app.
+        if let flag = CommandLine.arguments.firstIndex(of: "--tab"),
+           CommandLine.arguments.count > flag + 1,
+           let requested = Section.allCases.first(where: {
+               $0.rawValue.lowercased() == CommandLine.arguments[flag + 1].lowercased() }) {
+            section = requested
+        }
         // Created at launch, so changes are recorded from the first one and
         // earlier quarantine runs are backfilled before anyone goes looking.
         _ = ActivityLog.shared
