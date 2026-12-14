@@ -72,6 +72,13 @@ drivers installed, since those are the usual culprits. It also reports thermal
 throttling, processor overload, shutdown stalls, drivers awaiting approval and
 weak Wi-Fi signal.
 
+**Drives that will not mount.** An external drive that is detected but not
+mounted does not appear in Finder, which looks exactly like the Mac not finding
+it. The check separates the layers — USB device, disk, volume — and when the
+volume's format is handled by third-party software whose kernel extension is not
+loaded, it says so. That is the usual result of a macOS upgrade: third-party
+kernel extensions stay switched off until they are approved again.
+
 **Charging** is diagnosed from the battery controller: whether a charger is
 detected, its wattage, and whether the battery is charging, full, or held. A
 charger that is connected while the battery is neither charging nor full gets a

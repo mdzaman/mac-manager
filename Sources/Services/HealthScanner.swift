@@ -415,6 +415,133 @@ final class HealthScanner: ObservableObject {
         return found
     }
 
+    /// A partition on an external disk that macOS can see but has not mounted.
+    struct UnmountedVolume {
+        let device: String
+        let name: String
+        let sizeBytes: Int64
+        /// e.g. "ufsd_NTFS" — the filesystem driver that claims the volume.
+        let filesystemType: String
+        let filesystemName: String
+    }
+
+    private static func plist(_ launchPath: String, _ args: [String]) -> [String: Any]? {
+        let output = Shell.run(launchPath, args).out
+        guard let data = output.data(using: .utf8) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
+    }
+
+    /// External partitions that hold a real filesystem and are not mounted.
+    /// Partition-table housekeeping entries (EFI, Microsoft Reserved) are
+    /// skipped: they are never meant to mount.
+    static func unmountedExternalVolumes() -> [UnmountedVolume] {
+        guard let list = plist("/usr/sbin/diskutil", ["list", "-plist", "external", "physical"]),
+              let disks = list["AllDisksAndPartitions"] as? [[String: Any]] else { return [] }
+
+        let housekeeping = ["EFI", "Microsoft Reserved", "Apple_Boot", "Apple_APFS_Recovery",
+                            "Apple_APFS", "Apple_partition_map", "Apple_Free"]
+        var found: [UnmountedVolume] = []
+
+        for disk in disks {
+            for part in (disk["Partitions"] as? [[String: Any]]) ?? [] {
+                let content = (part["Content"] as? String) ?? ""
+                if housekeeping.contains(content) { continue }
+                if part["MountPoint"] != nil { continue }
+                guard let device = part["DeviceIdentifier"] as? String else { continue }
+
+                let info = plist("/usr/sbin/diskutil", ["info", "-plist", device]) ?? [:]
+                found.append(UnmountedVolume(
+                    device: device,
+                    name: (part["VolumeName"] as? String) ?? (info["VolumeName"] as? String) ?? device,
+                    sizeBytes: (part["Size"] as? NSNumber)?.int64Value ?? 0,
+                    filesystemType: (info["FilesystemType"] as? String) ?? "",
+                    filesystemName: (info["FilesystemUserVisibleName"] as? String) ?? content))
+            }
+        }
+        return found
+    }
+
+    /// Third-party kernel extensions installed on this Mac, and whether each
+    /// is loaded right now.
+    static func thirdPartyKernelExtensions() -> [(name: String, identifier: String, loaded: Bool)] {
+        let loaded = Shell.run("/usr/bin/kmutil", ["showloaded"]).out
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: "/Library/Extensions")) ?? [])
+            .filter { $0.hasSuffix(".kext") }.sorted()
+        return names.map { name in
+            let info = NSDictionary(contentsOfFile: "/Library/Extensions/\(name)/Contents/Info.plist")
+            let identifier = (info?["CFBundleIdentifier"] as? String) ?? name
+            return (name, identifier, loaded.contains(identifier))
+        }
+    }
+
+    static func checkUnmountedDrives() -> [HealthFinding] {
+        let volumes = unmountedExternalVolumes()
+        if volumes.isEmpty { return [] }
+        let extensions = thirdPartyKernelExtensions()
+        let noneLoaded = !extensions.isEmpty && !extensions.contains { $0.loaded }
+        let collectionPresent = FileManager.default.fileExists(
+            atPath: "/Library/KernelCollections/AuxiliaryKernelExtensions.kc")
+
+        return volumes.map { volume in
+            // A filesystem type with a bundle in /Library/Filesystems is handled
+            // by third-party software, not by macOS itself.
+            let thirdPartyDriver = FileManager.default.fileExists(
+                atPath: "/Library/Filesystems/\(volume.filesystemType).fs")
+            let driver = extensions.first { ext in
+                !volume.filesystemType.isEmpty
+                    && ext.name.lowercased().contains(volume.filesystemType.lowercased().prefix(4))
+            }
+            let driverMissing = thirdPartyDriver && (driver?.loaded != true)
+
+            var cause: [String] = [
+                "macOS detects the drive and its “\(volume.name)” partition (\(Fmt.bytes(volume.sizeBytes)), \(volume.filesystemName)), so the cable, port and drive are working.",
+            ]
+            var steps: [String]
+            var fixes: [HealthFix] = []
+
+            if driverMissing {
+                cause.append("This format is handled by third-party software on this Mac (\(volume.filesystemType)), and its kernel extension\(driver.map { " “\($0.name)”" } ?? "") is not loaded. Without it the volume cannot be mounted at all — and because that software has claimed the format, macOS's own built-in reader is not used either.")
+                if noneLoaded {
+                    cause.append("None of the \(extensions.count) third-party kernel extensions installed here are loaded\(collectionPresent ? "" : ", and the system's approved-extension collection is missing"). That is what a Mac looks like after a macOS upgrade, before third-party extensions have been approved again.")
+                }
+                steps = [
+                    "Press “Open Privacy & Security” and scroll to the Security section.",
+                    "If it says system software from a developer was blocked from loading, press Allow, enter your password, and restart when asked. Approving a kernel extension always needs a restart.",
+                    "If there is no Allow button, open the driver's own app (for NTFS this is usually “NTFS for Mac”) and install its latest version, which asks for the approval again. An older version may not support this macOS.",
+                    "If macOS says the security policy must be changed: shut down, hold the power button until startup options appear, choose Options, then Startup Security Utility, and allow user management of kernel extensions. This is the setting Apple silicon Macs need for any third-party kernel extension.",
+                    "After the restart, reconnect the drive.",
+                ]
+                fixes.append(HealthFix(label: "Open Privacy & Security", icon: "lock.shield", confirmation: nil,
+                                       action: .openURL("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension")))
+            } else {
+                cause.append("The volume is visible but refused to mount. That usually means the filesystem needs repair, the volume is encrypted and locked, or it was not ejected cleanly.")
+                steps = [
+                    "Open Disk Utility, select the volume in the sidebar and press Mount. If it asks for a password, the volume is encrypted.",
+                    "If it will not mount, select it and run First Aid.",
+                    "If the drive was last used on Windows, connect it there and use “Safely Remove” — Windows can leave a drive in a state other systems refuse to mount.",
+                ]
+                fixes.append(HealthFix(label: "Open Disk Utility", icon: "internaldrive", confirmation: nil,
+                                       action: .openURL("file:///System/Applications/Utilities/Disk%20Utility.app")))
+            }
+
+            return HealthFinding(
+                id: "unmounted-" + volume.device,
+                category: .hardware,
+                severity: .warning,
+                title: "“\(volume.name)” is connected but will not mount",
+                summary: driverMissing
+                    ? "The drive is detected. The software that reads its format is not running."
+                    : "The drive is detected but its volume did not mount.",
+                why: "A drive that is detected but not mounted does not appear in Finder or in Mac Manager's Backup tab, which makes it look as if the Mac cannot find it at all. The cause is almost never the drive.",
+                steps: steps,
+                rootCause: cause,
+                command: "diskutil mount \(volume.device)",
+                evidence: ["/dev/\(volume.device) — \(volume.filesystemName) (\(volume.filesystemType.isEmpty ? "unknown type" : volume.filesystemType))"]
+                    + extensions.map { "\($0.name): \($0.loaded ? "loaded" : "not loaded")" },
+                fixes: fixes)
+        }
+    }
+
     /// What the battery controller reports about the charger.
     struct ChargingState {
         var adapterConnected = false
@@ -739,6 +866,9 @@ final class HealthScanner: ObservableObject {
                 rootCause: busyLines.isEmpty ? ["The load was sustained earlier and has since eased."] : busyLines,
                 fixes: quitFixes(quittable)))
         }
+
+        // ---- Connected drives that will not mount ------------------------------------------
+        findings.append(contentsOf: checkUnmountedDrives())
 
         // ---- Kernel panics ---------------------------------------------------------------
         let panics = recentReports(matching: { $0.hasSuffix(".panic") || $0.hasPrefix("Kernel-") || $0.hasPrefix("panic-") }, days: 30)
