@@ -86,6 +86,20 @@ printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 echo "==> Signing (ad-hoc)"
 codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || echo "    (signing skipped)"
 
+# ---------------------------------------------------------------- install ---
+# If a copy is installed in /Applications, bring it up to date. Without this the
+# installed copy silently stays at whatever version was first copied there, and
+# opening the app from Launchpad or Spotlight runs that old one.
+INSTALLED="/Applications/$APP_NAME.app"
+if [ -d "$INSTALLED" ] || [ "${1:-}" = "--install" ]; then
+  echo "==> Updating $INSTALLED"
+  if rsync -a --delete "$APP_DIR/" "$INSTALLED/" 2>/dev/null; then
+    echo "    installed copy is now this build"
+  else
+    echo "    could not update it — copy by hand: cp -R \"$APP_DIR\" /Applications/"
+  fi
+fi
+
 echo ""
 echo "==> Built $APP_DIR"
 echo "    Run it:      open \"$APP_DIR\""

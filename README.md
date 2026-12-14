@@ -15,11 +15,16 @@ background agent. It reads the same system tools you would run by hand
 ./build.sh && open "build/Mac Manager.app"
 ```
 
-To keep it in your Applications folder:
+To install it in your Applications folder as well:
 
 ```bash
-cp -R "build/Mac Manager.app" /Applications/
+./build.sh --install
 ```
+
+Once a copy is installed, every later `./build.sh` updates it, so the copy that
+Launchpad and Spotlight open is always the current one. The sidebar shows the tab
+count and build date at the bottom, which is the quick way to tell which build is
+running.
 
 Requires the Xcode Command Line Tools (`xcode-select --install`). Nothing else.
 

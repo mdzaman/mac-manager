@@ -168,6 +168,15 @@ struct SidebarView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.colorScheme) private var scheme
 
+    /// "13 tabs · built 13 Dec 2026, 19:55", read once from the executable.
+    static let buildStamp: String = {
+        let path = Bundle.main.executablePath ?? ""
+        let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM yyyy, HH:mm"
+        return "\(Section.allCases.count) tabs · built " + (date.map { formatter.string(from: $0) } ?? "unknown")
+    }()
+
     /// Problems that need action — critical and warning, not informational.
     private var healthBadge: Int {
         return state.health.count(.critical) + state.health.count(.warning)
@@ -189,6 +198,8 @@ struct SidebarView: View {
             .padding(.top, 18)
             .padding(.bottom, 16)
 
+            ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
             ForEach(["System", "Files"], id: \.self) { group in
                 VStack(alignment: .leading, spacing: 0) {
                     Text(group.uppercased())
@@ -208,8 +219,19 @@ struct SidebarView: View {
                     }
                 }
             }
+            }
+            }
 
-            Spacer()
+            Spacer(minLength: 0)
+
+            // Which build this is. Two copies of the app can exist — one in the
+            // project folder, one in /Applications — and an old one looks the
+            // same from the outside while missing every tab added since.
+            Text(SidebarView.buildStamp)
+                .font(.system(size: 9))
+                .foregroundColor(p.textMuted)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
 
             Button(action: { self.state.refreshAll() }) {
                 HStack(spacing: 6) {
