@@ -57,6 +57,9 @@ final class AppState: ObservableObject {
     func startIfNeeded() {
         if started { return }
         started = true
+        // Created at launch, so changes are recorded from the first one and
+        // earlier quarantine runs are backfilled before anyone goes looking.
+        _ = ActivityLog.shared
         appScanner.refresh()
         storage.refresh()
         memory.start()
